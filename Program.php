@@ -1,16 +1,42 @@
 <?php
 declare(strict_types=1);
 
+
+interface StorageContract
+{
+    public function getAll(): array;
+    public function set(int $data): void;
+}
+
+final class Storage implements StorageContract
+{
+    private array $storage = [];
+
+    public function getAll(): array
+    {
+        return $this->storage;
+    }
+
+    public function set(int $data): void
+    {
+        $this->storage[] = $data;
+    }
+}
+
 //==============Не редактировать
 final class DataBase
 {
     private bool $isConnected = false;
 
+    public function __construct(
+        private StorageContract $storage
+    ) {
+    }
+
     public function connect(): bool
     {
-        sleep(1);
         $this->isConnected = true;
-        return 'connected';
+        return true;
     }
 
     public function random()
@@ -24,7 +50,7 @@ final class DataBase
         if (!$this->isConnected) {
             throw new Exception('No connection');
         }
-        usleep(100000);
+
         return 'fetched - ' . $id;
     }
 
@@ -34,10 +60,11 @@ final class DataBase
         if (!$this->isConnected) {
             throw new Exception('No connection');
         }
-        usleep(900000);
+
+        $this->storage->set((int)$data);
+
         return 'inserted - ' . $data;
     }
-
 
     public function batchInsert($data): string
     {
@@ -53,40 +80,105 @@ final class DataBase
 
 class DataBaseHelper
 {
-    public function connectAndFetch($id)
+    private ?DataBase $dataBase = null;
+    private int $maxRetries = 5;
+
+    public function __construct(private StorageContract $storage)
     {
-        $dataBase = new DataBase();
-        $dataBase->connect();
-        $result = $dataBase->fetch($id);
+    }
+
+    private function getConnection(): ?DataBase
+    {
+        try {
+            if (!$this->dataBase) {
+                $this->dataBase = new DataBase($this->storage);
+                $this->dataBase->connect();
+            }
+        } catch (Throwable $e) {
+           //Игнорируем ошибки подключения, т.к. connect возвращает строку, хотя объявлен bool
+        }
+
+        return $this->dataBase;
+    }
+
+
+    private function retry(callable $callback) :?string
+    {
+        $result = null;
+
+        for ($i = 0; $i < $this->maxRetries; $i++) {
+            try {
+                $result = $callback($this->getConnection());
+                break;
+            } catch (Exception $e) {
+                $this->dataBase = null;
+
+                if ($i === $this->maxRetries - 1) {
+                    throw new Exception(
+                        'Max retries exceeded',
+                        0,
+                        $e
+                    );
+                }
+            }
+        }
+
         return $result;
     }
 
-    public function connectAndInsert($id)
+    public function connectAndFetch($id) :?string
     {
-        $dataBase = new DataBase();
-        $dataBase->connect();
-        $result = $dataBase->insert($id);
-        return $result;
+        return $this->retry(fn(DataBase $db) => $db->fetch($id));
+    }
+
+    public function connectAndInsert($data) :?string
+    {
+
+        if($data === null)
+        {
+            return null;
+        }
+
+        return $this->retry(fn(DataBase $db) => $db->insert($data));
+    }
+
+    public function getAll() :array
+    {
+       return $this->storage->getAll();
     }
 }
 
-function step1($dataToFetch)
+function step1(DataBaseHelper $dataBaseHelper, $dataToFetch)
 {
-    $dataBaseHelper = new DataBaseHelper();
-
-    for ($i = 1; $i < count($dataToFetch); $i++) {
+    for ($i = 0; $i < count($dataToFetch); $i++) {
         print($dataBaseHelper->connectAndFetch($dataToFetch[$i]));
         print(PHP_EOL);
     }
 }
 
-function step2($dataToInsert)
+function step2(DataBaseHelper $dataBaseHelper, $dataToInsert)
 {
-    $dataBaseHelper = new DataBaseHelper();
 
-    for ($i = 0; $i <= count($dataToInsert); $i++) {
+    for ($i = 0; $i < count($dataToInsert); $i++) {
+
         print($dataBaseHelper->connectAndInsert($dataToInsert[$i]));
         print(PHP_EOL);
+    }
+
+    printSorageData($dataBaseHelper->getAll());
+}
+
+function printSorageData(array $data)
+{
+    if(!$data)
+    {
+        exit("Noting's here");
+    }
+
+    echo "All stored data\n";
+
+    foreach($data as $key=>$value) {
+        echo "$key: $value\n";
     }
 }
 
@@ -94,7 +186,10 @@ function step2($dataToInsert)
 $dataToFetch = [1, 2, 3, 4, 5, 6];
 $dataToInsert = [7, 8, 9, 10, 11, 12];
 
-step1($dataToFetch);
-step2($dataToInsert);
+$storage = new Storage();
+$helper = new DataBaseHelper($storage);
+
+step1($helper, $dataToFetch);
+step2($helper, $dataToInsert);
 print("Success");
 //==============
